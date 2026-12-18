@@ -464,6 +464,16 @@ class UnresolvedQueryLog:
         return self._has_entries
 
 
+def _telemetry_json_default(value):
+    """JSON encoding for read-only mappings and sets found in resolver explanations."""
+    from collections.abc import Mapping, Set
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, Set):
+        return sorted(value, key=str)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 class CsvResolverTelemetryLog:
     """Append-only JSONL telemetry log for CSV resolver scoring outcomes."""
 
@@ -478,9 +488,16 @@ class CsvResolverTelemetryLog:
     def log(self, payload: dict) -> None:
         if not self._enabled:
             return
+        # Telemetry is diagnostic only: an unencodable value or a write error must
+        # never fail track resolution (explanation signals are read-only mappings).
+        try:
+            line = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=_telemetry_json_default)
+        except (TypeError, ValueError) as exc:
+            logger.warning("Skipped unencodable CSV resolver telemetry record: %s", exc)
+            return
         try:
             with open(self.path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+                f.write(line)
                 f.write("\n")
         except OSError as exc:
             logger.warning("Failed to write CSV resolver telemetry: %s", exc)
